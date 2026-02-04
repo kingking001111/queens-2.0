@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Queens 無限生題（LinkedIn 類似版）</title>
+  <style>
+    :root { --cell: 54px; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", Arial; margin: 18px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    .sub { margin: 0 0 14px; font-size: 13px; line-height: 1.55; color: #222; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+    button, select {
+      padding: 8px 12px; border: 1px solid #111; background:#fff; border-radius: 10px;
+      cursor:pointer; font-weight: 650;
+    }
+    button:hover { background:#f6f6f6; }
+    .badge { display:inline-block; padding: 6px 10px; border: 1px solid #111; border-radius: 999px; }
+    .small { font-size: 13px; line-height: 1.55; color:#222; }
+    .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .ok { color:#1b5e20; font-weight: 800; }
+    .bad { color:#b71c1c; font-weight: 800; }
+
+    .wrap { display: grid; gap: 14px; grid-template-columns: max-content 1fr; align-items: start; }
+
+    .board {
+      display:grid;
+      border: 2px solid #111;
+      width:max-content;
+      user-select:none;
+    }
+    .cell{
+      width: var(--cell); height: var(--cell);
+      display:grid; place-items:center;
+      font-size: 24px;
+      cursor:pointer;
+      position: relative;
+      border: 1px solid rgba(0,0,0,.18);
+      background: #fafafa;
+    }
+    .cell.conflict { outline: 3px solid #e53935; outline-offset: -3px; }
+    .cell .tag{
+      position:absolute; left:6px; top:6px;
+      font-size: 11px; opacity: .55;
+    }
+    .cell.blocked{
+      background: #d6d6d6 !important;
+      cursor: not-allowed;
+      opacity: .95;
+    }
+    .cell.blocked .tag{ display:none; }
+
+    .legend { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; max-width:520px; }
+    .chip { display:flex; gap:6px; align-items:center; border:1px solid #111; border-radius:999px; padding:4px 8px; font-size:12px; }
+    .sw { width:14px; height:14px; border-radius:4px; border:1px solid rgba(0,0,0,.25); }
+
+    .card {
+      border: 1px solid rgba(0,0,0,.25);
+      border-radius: 14px;
+      padding: 12px;
+      max-width: 560px;
+      background: #fff;
+    }
+  </style>
+</head>
+<body>
+  <h1>Queens 無限生題（LinkedIn 類似規則）</h1>
+  <p class="sub">
+    目標：在<strong>每行、每列、每個色塊區域</strong>中恰好有一個 👑。<br/>
+    操作：<strong>點一下放 X</strong>，<strong>點兩下放 👑</strong>，<strong>再點一次清空</strong>。灰色格不可放。<br/>
+    限制：兩個 👑 不能碰到彼此（上下左右＋斜角都不行）。
+  </p>
+
+  <div class="row">
+    <label class="small">尺寸：</label>
+    <select id="size">
+      <option value="6">6×6</option>
+      <option value="7">7×7</option>
+      <option value="8" selected>8×8（最像 LinkedIn）</option>
+      <option value="9">9×9</option>
+      <option value="10">10×10</option>
+    </select>
+
+    <button id="new">新題目</button>
+    <button id="clear">清空標記</button>
+    <button id="check">檢查</button>
+    <button id="solve">顯示解</button>
+  </div>
+
+  <div class="row">
+    <span class="badge">👑：<span id="qCount">0</span>/<span id="n">8</span></span>
+    <span class="badge">狀態：<span id="status" class="mono">-</span></span>
+    <span class="badge">Seed：<span id="seed" class="mono">-</span></span>
+  </div>
+
+  <div class="wrap">
+    <div>
+      <div id="board" class="board" aria-label="board"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+
+    <div class="card small">
+      <div class="mono">👑座標：<span id="pos"></span></div>
+      <div style="margin-top:10px;">
+        小提示：先用 X 排除，再放 👑，會更接近 LinkedIn 的手感。<br/>
+        你也可以把這個頁面網址貼在 LinkedIn，朋友點開就能玩同規則的無限題庫。
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // ---------- Random ----------
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function randInt(rng, lo, hi) { return lo + Math.floor(rng() * (hi - lo)); }
+  function shuffle(rng, arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = randInt(rng, 0, i + 1);
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  function isAdj(r1,c1,r2,c2){ return Math.abs(r1-r2) <= 1 && Math.abs(c1-c2) <= 1; }
+
+  // ---------- DOM ----------
+  const boardEl = document.getElementById('board');
+  const legendEl = document.getElementById('legend');
+  const sizeSel = document.getElementById('size');
+  const newBtn = document.getElementById('new');
+  const clearBtn = document.getElementById('clear');
+  const checkBtn = document.getElementById('check');
+  const solveBtn = document.getElementById('solve');
+
+  const qCountEl = document.getElementById('qCount');
+  const nEl = document.getElementById('n');
+  const statusEl = document.getElementById('status');
+  const seedEl = document.getElementById('seed');
+  const posEl = document.getElementById('pos');
+
+  // ---------- State ----------
+  // cellState: 0 empty, 1 X, 2 Queen
+  let N = 8;
+  let seed = 0;
+  let rng = Math.random;
+
+  // regionGrid: -1 = blocked, 0..N-1 playable region id
+  let regionGrid = [];
+  let regionColors = [];
+  let solution = []; // [r] -> c (queen positions, always playable)
+  let cells = [];    // [r][c] -> div
+  let cellState = []; // [r][c] -> 0/1/2
+
+  // ---------- Helpers ----------
+  function countQueens(){
+    let cnt = 0;
+    for (let r=0;r<N;r++) for (let c=0;c<N;c++) if (cellState[r][c] === 2) cnt++;
+    return cnt;
+  }
+  function queenPositions(){
+    const out = [];
+    for (let r=0;r<N;r++){
+      for (let c=0;c<N;c++){
+        if (cellState[r][c] === 2) out.push([r,c]);
+      }
+    }
+    return out;
+  }
+
+  // ---------- Generate a valid solution first (one per row, one per col, no adjacency) ----------
+  function genBaseSolutionOnlyNoAdj(){
+    const state = Array(N).fill(-1);
+    const usedCols = new Set();
+
+    function backtrack(row){
+      if (row === N) return true;
+      const cols = shuffle(rng, Array.from({length:N}, (_,i)=>i));
+      for (const col of cols){
+        if (usedCols.has(col)) continue;
+        let ok = true;
+        for (let r=0;r<row;r++){
+          const c = state[r];
+          if (isAdj(r,c,row,col)) { ok = false; break; }
+        }
+        if (!ok) continue;
+        state[row] = col;
+        usedCols.add(col);
+        if (backtrack(row+1)) return true;
+        usedCols.delete(col);
+        state[row] = -1;
+      }
+      return false;
+    }
+
+    for (let tries=0; tries<250; tries++){
+      usedCols.clear();
+      state.fill(-1);
+      if (backtrack(0)) return state.slice();
+    }
+    throw new Error("這個尺寸生成太刁鑽（重試失敗）。請換小一點 N 或再按一次新題目。");
+  }
+
+  // ---------- Build sparse playable regions (size 4 or 5 each), others blocked ----------
+  // Strategy:
+  // - Put one "seed" cell for each region at the solution queen position (guarantees solvable)
+  // - Grow each region via 4-neighbor expansion until it reaches target size (4/5)
+  // - Unassigned cells become blocked (-1)
+  function buildSparseRegionsFromSolution(sol){
+    const grid = Array.from({length:N}, ()=>Array(N).fill(-1));
+
+    // target sizes: 4 or 5 each (sum = N*4 + k)
+    // pick k regions to be size 5, rest size 4
+    const k = randInt(rng, 0, N + 1); // 0..N
+    const sizes = Array(N).fill(4);
+    const ids = shuffle(rng, Array.from({length:N}, (_,i)=>i));
+    for (let i=0;i<k;i++) sizes[ids[i]] = 5;
+
+    // seed each region at its queen cell
+    for (let reg=0; reg<N; reg++){
+      const r = reg;
+      const c = sol[r];
+      grid[r][c] = reg;
+    }
+
+    // frontiers for BFS growth
+    const fronts = Array.from({length:N}, ()=>[]);
+    function addNeighbors(reg, r, c){
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+      for (const [dr,dc] of dirs){
+        const nr=r+dr, nc=c+dc;
+        if (nr<0||nr>=N||nc<0||nc>=N) continue;
+        if (grid[nr][nc] !== -1) continue;
+        fronts[reg].push([nr,nc]);
+      }
+    }
+
+    // init frontiers
+    for (let reg=0; reg<N; reg++){
+      addNeighbors(reg, reg, sol[reg]);
+    }
+
+    // current region cell counts
+    const cur = Array(N).fill(1);
+
+    // keep growing until each region reaches target size
+    // if stuck, return null and regenerate
+    let guard = 0;
+    while (true){
+      guard++;
+      if (guard > 20000) return null;
+
+      let done = true;
+      for (let reg=0; reg<N; reg++){
+        if (cur[reg] < sizes[reg]) { done = false; break; }
+      }
+      if (done) break;
+
+      // pick a region that still needs growth and has frontier
+      const candidates = [];
+      for (let reg=0; reg<N; reg++){
+        if (cur[reg] < sizes[reg] && fronts[reg].length > 0) candidates.push(reg);
+      }
+      if (candidates.length === 0) return null;
+
+      // bias towards regions that are further from target
+      candidates.sort((a,b)=> (sizes[b]-cur[b]) - (sizes[a]-cur[a]));
+      const pickBand = Math.min(candidates.length, 3);
+      const reg = candidates[randInt(rng, 0, pickBand)];
+
+      // choose a frontier cell to claim
+      let chosen = null;
+      for (let t=0; t<12 && fronts[reg].length; t++){
+        const idx = randInt(rng, 0, fronts[reg].length);
+        const [r,c] = fronts[reg][idx];
+        fronts[reg][idx] = fronts[reg][fronts[reg].length-1];
+        fronts[reg].pop();
+        if (grid[r][c] === -1){ chosen = [r,c]; break; }
+      }
+      if (!chosen) continue;
+
+      const [rr,cc] = chosen;
+      grid[rr][cc] = reg;
+      cur[reg] += 1;
+      addNeighbors(reg, rr, cc);
+    }
+
+    return grid;
+  }
+
+  function buildColors(){
+    regionColors = Array.from({length:N}, (_,i)=> {
+      const hue = (((i * 360) / N) + (seed % 97)) % 360;
+      return `hsl(${hue} 70% 88%)`;
+    });
+  }
+
+  // ---------- UI build ----------
+  function initCellState(){
+    cellState = Array.from({length:N}, ()=>Array(N).fill(0));
+  }
+
+  function buildBoard(){
+    boardEl.innerHTML = '';
+    legendEl.innerHTML = '';
+
+    boardEl.style.gridTemplateColumns = `repeat(${N}, var(--cell))`;
+    boardEl.style.gridTemplateRows = `repeat(${N}, var(--cell))`;
+
+    cells = Array.from({length:N}, ()=>Array(N).fill(null));
+
+    for (let r=0;r<N;r++){
+      for (let c=0;c<N;c++){
+        const d = document.createElement('div');
+        d.className = 'cell';
+        d.dataset.r = r;
+        d.dataset.c = c;
+
+        const reg = regionGrid[r][c];
+        if (reg === -1){
+          d.classList.add('blocked');
+        } else {
+          d.style.background = regionColors[reg];
+          const tag = document.createElement('div');
+          tag.className = 'tag';
+          tag.textContent = String.fromCharCode(65 + (reg % 26)); // A,B,C...
+          d.appendChild(tag);
+        }
+
+        d.addEventListener('click', () => cycleCell(r,c));
+        boardEl.appendChild(d);
+        cells[r][c] = d;
+      }
+    }
+
+    // Legend: only playable regions
+    for (let reg=0; reg<N; reg++){
+      const chip = document.createElement('div');
+      chip.className = 'chip';
+      const sw = document.createElement('div');
+      sw.className = 'sw';
+      sw.style.background = regionColors[reg];
+      const t = document.createElement('div');
+      t.textContent = `區域 ${String.fromCharCode(65 + (reg % 26))}`;
+      chip.appendChild(sw); chip.appendChild(t);
+      legendEl.appendChild(chip);
+    }
+  }
+
+  // Cycle: empty -> X -> Queen -> empty
+  function cycleCell(r,c){
+    if (regionGrid[r][c] === -1) return; // blocked
+
+    const v = cellState[r][c];
+    const next = (v + 1) % 3;
+    cellState[r][c] = next;
+    updateUI();
+  }
+
+  function computeConflicts(){
+    const queensPos = queenPositions();
+    const bad = new Set();
+
+    // row/col/region counts for queens
+    const rowCount = Array(N).fill(0);
+    const colCount = Array(N).fill(0);
+    const regCount = Array(N).fill(0);
+
+    for (const [r,c] of queensPos){
+      rowCount[r]++; colCount[c]++;
+      const reg = regionGrid[r][c];
+      if (reg >= 0) regCount[reg]++;
+    }
+
+    // mark queens in rows/cols/regions with >1
+    for (const [r,c] of queensPos){
+      const reg = regionGrid[r][c];
+      if (rowCount[r] > 1 || colCount[c] > 1 || (reg >= 0 && regCount[reg] > 1)) {
+        bad.add(`${r},${c}`);
+      }
+    }
+
+    // adjacency conflicts
+    for (let i=0;i<queensPos.length;i++){
+      for (let j=i+1;j<queensPos.length;j++){
+        const [r1,c1]=queensPos[i], [r2,c2]=queensPos[j];
+        if (isAdj(r1,c1,r2,c2)){
+          bad.add(`${r1},${c1}`);
+          bad.add(`${r2},${c2}`);
+        }
+      }
+    }
+
+    return bad;
+  }
+
+  function updateUI(){
+    // clear text & conflict
+    for (let r=0;r<N;r++){
+      for (let c=0;c<N;c++){
+        const d = cells[r][c];
+        d.classList.remove('conflict');
+        // remove text nodes (X / 👑)
+        d.childNodes.forEach(node => {
+          if (node.nodeType === Node.TEXT_NODE) d.removeChild(node);
+        });
+      }
+    }
+
+    // draw X / 👑
+    for (let r=0;r<N;r++){
+      for (let c=0;c<N;c++){
+        if (regionGrid[r][c] === -1) continue;
+        if (cellState[r][c] === 1) cells[r][c].appendChild(document.createTextNode('X'));
+        if (cellState[r][c] === 2) cells[r][c].appendChild(document.createTextNode('👑'));
+      }
+    }
+
+    const qCnt = countQueens();
+    qCountEl.textContent = String(qCnt);
+
+    const bad = computeConflicts();
+    bad.forEach(k=>{
+      const [r,c]=k.split(',').map(Number);
+      cells[r][c].classList.add('conflict');
+    });
+
+    // list queen coords
+    const list = queenPositions().map(([r,c])=>{
+      const col = String.fromCharCode('A'.charCodeAt(0)+c);
+      return `${col}${r+1}`;
+    }).join(', ');
+    posEl.textContent = list;
+
+    if (qCnt === 0) statusEl.textContent = '-';
+    else if (bad.size > 0) statusEl.innerHTML = `<span class="bad">有衝突</span>`;
+    else statusEl.innerHTML = `<span class="ok">OK（暫無衝突）</span>`;
+  }
+
+  // ---------- Controls ----------
+  function clearMarks(){
+    // clear all X and queens (only playable area matters)
+    for (let r=0;r<N;r++) for (let c=0;c<N;c++) cellState[r][c] = 0;
+    updateUI();
+    statusEl.textContent = '-';
+  }
+
+  function checkWin(){
+    const queensPos = queenPositions();
+    const bad = computeConflicts();
+
+    if (queensPos.length !== N){
+      statusEl.innerHTML = `<span class="bad">👑數量不對（${queensPos.length}/${N}）</span>`;
+      return;
+    }
+    if (bad.size > 0){
+      statusEl.innerHTML = `<span class="bad">有衝突，紅框處要調整</span>`;
+      return;
+    }
+
+    // ensure exactly one queen per row/col/region (not just "no conflicts" for duplicates)
+    const rowCount = Array(N).fill(0);
+    const colCount = Array(N).fill(0);
+    const regCount = Array(N).fill(0);
+
+    for (const [r,c] of queensPos){
+      rowCount[r]++; colCount[c]++;
+      const reg = regionGrid[r][c];
+      if (reg >= 0) regCount[reg]++;
+    }
+
+    for (let i=0;i<N;i++){
+      if (rowCount[i] !== 1) { statusEl.innerHTML = `<span class="bad">第 ${i+1} 行 👑 不是 1 個</span>`; return; }
+      if (colCount[i] !== 1) { statusEl.innerHTML = `<span class="bad">第 ${i+1} 列 👑 不是 1 個</span>`; return; }
+      if (regCount[i] !== 1) { statusEl.innerHTML = `<span class="bad">區域 ${String.fromCharCode(65+(i%26))} 👑 不是 1 個</span>`; return; }
+    }
+
+    statusEl.innerHTML = `<span class="ok">恭喜完成！</span>`;
+  }
+
+  function showSolution(){
+    // Clear first
+    clearMarks();
+    // Place queens per row according to solution
+    for (let r=0;r<N;r++){
+      const c = solution[r];
+      cellState[r][c] = 2;
+    }
+    updateUI();
+    statusEl.innerHTML = `<span class="ok">已顯示解</span>`;
+  }
+
+  // ---------- Puzzle generation ----------
+  function genPuzzle(){
+    seed = (Date.now() ^ (Math.random()*1e9)) >>> 0;
+    rng = mulberry32(seed);
+    seedEl.textContent = String(seed);
+
+    N = parseInt(sizeSel.value, 10);
+    nEl.textContent = String(N);
+
+    // generate until sparse regions succeed
+    for (let attempt=0; attempt<160; attempt++){
+      const sol = genBaseSolutionOnlyNoAdj();
+      const reg = buildSparseRegionsFromSolution(sol);
+      if (!reg) continue;
+
+      solution = sol;
+      regionGrid = reg;
+      buildColors();
+      initCellState();
+      buildBoard();
+      updateUI();
+      statusEl.textContent = '-';
+      return;
+    }
+    throw new Error("生成失敗：請再按一次「新題目」或改變尺寸。");
+  }
+
+  // ---------- Events ----------
+  newBtn.addEventListener('click', () => { try { genPuzzle(); } catch(e){ alert(e.message || String(e)); } });
+  clearBtn.addEventListener('click', clearMarks);
+  checkBtn.addEventListener('click', checkWin);
+  solveBtn.addEventListener('click', showSolution);
+  sizeSel.addEventListener('change', () => { try { genPuzzle(); } catch(e){ alert(e.message || String(e)); } });
+
+  // Initial
+  genPuzzle();
+})();
+</script>
+</body>
+</html>
